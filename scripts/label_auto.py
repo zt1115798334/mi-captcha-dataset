@@ -31,7 +31,7 @@ LABEL_RE = re.compile(r"^[0-9A-Za-z]{3,6}$")
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只识别不动文件")
-    ap.add_argument("--review", action="store_true", help="生成人工复核清单")
+    ap.add_argument("--review", action="store_true", help="从 predictions.json 生成人工复核清单（不重复识别）")
     a = ap.parse_args()
 
     sys.stdout.reconfigure(encoding="utf-8")
@@ -39,21 +39,27 @@ def main() -> None:
     pending = sorted(RAW.glob("captcha_*.png"))
     print(f"待识别 {len(pending)} 张")
 
-    results, moved = [], 0
-    for i, f in enumerate(pending, 1):
-        pred = ocr.classification(f.read_bytes()).strip()
-        valid = bool(LABEL_RE.match(pred))
-        results.append({"file": f.name, "label": pred, "valid": valid})
-        print(f"[{i}/{len(pending)}] {f.name} → {pred}")
-        if not a.dry_run and valid:
-            ts = int(time.time() * 1000)
-            f.rename(LABELED / f"{pred}_{ts}.png")
-            moved += 1
-
-    PRED.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+    if a.review:
+        # 只从已有 predictions.json 生成清单，不重复识别
+        if not PRED.is_file():
+            print("没有 predictions.json，先跑一次识别")
+            return
+        results = json.loads(PRED.read_text(encoding="utf-8"))
+    else:
+        results, moved = [], 0
+        for i, f in enumerate(pending, 1):
+            pred = ocr.classification(f.read_bytes()).strip()
+            valid = bool(LABEL_RE.match(pred))
+            results.append({"file": f.name, "label": pred, "valid": valid})
+            print(f"[{i}/{len(pending)}] {f.name} → {pred}")
+            if not a.dry_run and valid:
+                ts = int(time.time() * 1000)
+                f.rename(LABELED / f"{pred}_{ts}.png")
+                moved += 1
+        PRED.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
     invalid = [r for r in results if not r["valid"]]
-    print(f"\n完成：{moved} 张移入 {LABELED}" if not a.dry_run
-          else f"\n[dry-run] 未移动文件")
+    if not a.dry_run and not a.review:
+        print(f"\n完成：{moved} 张移入 {LABELED}")
     print(f"预测 {len(results)} 条 → {PRED.name}；格式异常 {len(invalid)} 条")
 
     if a.review:
